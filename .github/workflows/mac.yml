@@ -1,46 +1,57 @@
-name: macos
+name: Build macOS x86_64
 
 on:
-   workflow_dispatch:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --all-targets
-
   build-macos-x86_64:
     runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-apple-darwin
+
       - name: Ensure target is installed on active toolchain
         run: rustup target add x86_64-apple-darwin
-      - name: Build x86_64 binary for macOS 11+
+
+      - name: Build release binary
         run: cargo build --release --target x86_64-apple-darwin --locked
-      - name: Verify minimum macOS version
+
+      - name: Locate and verify binary
+        id: locate
         run: |
-          otool -l target/x86_64-apple-darwin/release/<你的二进制名> \
-            | grep -A4 LC_BUILD_VERSION \
-            | grep minos
+          BIN=$(find target/x86_64-apple-darwin/release -maxdepth 1 -type f -perm -111 ! -name '*.d' | head -n1)
+          echo "Binary: $BIN"
+          echo "bin=$BIN" >> "$GITHUB_OUTPUT"
+          otool -l "$BIN" | grep -A4 LC_BUILD_VERSION | grep minos
+
+      - name: Package as .pkg
+        run: |
+          BIN="${{ steps.locate.outputs.bin }}"
+          NAME=$(basename "$BIN")
+          VERSION="1.0.0"
+          IDENTIFIER="com.example.${NAME}"
+
+          mkdir -p "pkgroot/usr/local/bin"
+          cp "$BIN" "pkgroot/usr/local/bin/$NAME"
+          chmod 755 "pkgroot/usr/local/bin/$NAME"
+
+          pkgbuild \
+            --identifier "$IDENTIFIER" \
+            --version "$VERSION" \
+            --install-location / \
+            --root pkgroot \
+            "dist/${NAME}-${VERSION}-macos-x86_64.pkg"
+          ls -lh dist/
+
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-x86_64-macos11
-          path: target/x86_64-apple-darwin/release/
-          
+          name: macos-x86_64-pkg
+          path: dist/*.pkg
